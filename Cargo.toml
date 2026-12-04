@@ -3,7 +3,7 @@ name = "xmip-core-contract-toml"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-contract-toml"
+repository = "https://github.com/xmip-io/xmip-core-contract-toml"
 description = "TOML content contract: well-formed always, holding the keys and types a layout names when a Location binds one. A xmip-core-contract technology."
 publish.workspace = true
 
