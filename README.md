@@ -1,22 +1,18 @@
 # xmip-core-contract-toml
 
-TOML content contract: well-formed always, holding the keys and types a layout names when a Location binds one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
+TOML (Tom's Obvious, Minimal Language) content contract: well-formed always, holding the keys and types a layout names when a Location binds one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
+
+A Stream that is not TOML fails naming its line and column. The layout is a
+small TOML document, `src/layout.rs`: a required key per leaf, its type as
+the value, nested by dotted path. The YAML (YAML Ain't Markup Language)
+contract reads the same layout.
 
 ## The declaration
 
-What a Location naming this contract is configured with is two `const`s in
-its `declaration` module, `src/declaration.rs`, beside the code, which its
-`ContractFactory` reads (ADR-0064, amendment 2026-11-26):
-`declaration::SETTINGS`, `reference`, the path of the layout documents are
-held to, and `NAME`, `toml`, the name a Validate step's `format` names it
-by. Built with its `declaration` feature alone (`--no-default-features
---features declaration`), the crate is those and nothing more: its code and
-every crate the code is built on are behind the default feature. So the
-library the surfaces load can carry it without the code, for the language
-server and the desktop to suggest and check a Location's contract settings
-though no node in their process loaded the technology, once the gathering
-crate of open problem 48 links it. `test/Declaration.Test.ps1` in the estate
-holds that the declaration builds nothing the contract capability does not.
+`src/declaration.rs`: `SETTINGS`, `reference`, the path of the layout
+documents are held to, and `NAME`, `toml`, the word a Validate step's
+`format` names it by ([Adding a
+contract](../doc/adding-a-contract.md#the-declaration)).
 
 ## Verification
 
