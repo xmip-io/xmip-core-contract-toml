@@ -325,7 +325,7 @@ mod tests {
              modules = \"array\"\nreceive_locations = \"array\"",
         )
         .expect("a layout");
-        let bound = Toml::with_layout("lab", layout);
+        let bound = Toml::with_layout("example", layout);
         let held = bound.validate(&stream(&text, None)).expect("validates");
         assert!(held.valid, "{:?}", held.issues);
     }
