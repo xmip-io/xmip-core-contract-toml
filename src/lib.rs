@@ -39,6 +39,7 @@ const REPRESENTATION: &str = "application/toml";
 
 /// The TOML contract, bare or bound to a layout.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Toml {
     descriptor: ContractDescriptor,
     layout: Option<Layout>,
@@ -50,7 +51,7 @@ impl Toml {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            descriptor: descriptor("toml"),
+            descriptor: descriptor("toml".to_string()),
             layout: None,
         }
     }
@@ -60,7 +61,7 @@ impl Toml {
     #[must_use]
     pub fn with_layout(name: &str, layout: Layout) -> Self {
         Self {
-            descriptor: descriptor(&format!("toml:{name}")),
+            descriptor: descriptor(format!("toml:{name}")),
             layout: Some(layout),
         }
     }
@@ -80,9 +81,9 @@ impl Default for Toml {
 }
 
 #[cfg(feature = "default")]
-fn descriptor(id: &str) -> ContractDescriptor {
+fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
-        id: ContractId(id.to_string()),
+        id: ContractId(id),
         version: "1".to_string(),
         representation: REPRESENTATION.to_string(),
     }
@@ -102,9 +103,8 @@ impl Contract for Toml {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
-        let text = contract::text(stream)?.map_err(|error| ContractError {
-            message: format!("not UTF-8 text: {error}"),
-        })?;
+        let text = contract::text(stream)?
+            .map_err(|error| ContractError::new(format!("not UTF-8 text: {error}")))?;
         let document = match text.parse::<Table>() {
             Ok(document) => document,
             Err(error) => return Ok(malformed(text, &error)),
@@ -119,7 +119,7 @@ impl Contract for Toml {
 
 #[cfg(feature = "default")]
 fn is_toml_media_type(media_type: &str) -> bool {
-    let essence = media_type.split(';').next().unwrap_or("").trim();
+    let essence = contract::media::essence(media_type);
     essence.eq_ignore_ascii_case("application/toml") || essence.ends_with("+toml")
 }
 
@@ -151,7 +151,8 @@ fn malformed(text: &str, error: &toml::de::Error) -> ValidationResult {
     let path = error.span().map(|span| {
         let before = &text[..span.start.min(text.len())];
         let line = before.matches('\n').count() + 1;
-        let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        let last = before.rsplit_once('\n').map_or(before, |(_, last)| last);
+        let column = last.chars().count() + 1;
         format!("line {line} column {column}")
     });
     ValidationResult::of(vec![ValidationIssue::new(
@@ -164,6 +165,7 @@ fn malformed(text: &str, error: &toml::de::Error) -> ValidationResult {
 /// Loads the contract a Location names: `toml` or an empty reference is the
 /// bare contract, anything else is the path of a layout file.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct TomlFactory;
 
 #[cfg(feature = "default")]
@@ -181,15 +183,14 @@ impl ContractFactory for TomlFactory {
         if reference.is_empty() || reference == self.technology() {
             return Ok(Box::new(Toml::new()));
         }
-        let text = std::fs::read_to_string(reference).map_err(|error| ContractError {
-            message: format!("cannot read layout {reference}: {error}"),
+        let text = std::fs::read_to_string(reference).map_err(|error| {
+            ContractError::new(format!("cannot read layout {reference}: {error}"))
         })?;
-        let layout = Layout::parse(&text).map_err(|error| ContractError {
-            message: format!("layout {reference}: {error}"),
-        })?;
+        let layout = Layout::parse(&text)
+            .map_err(|error| ContractError::new(format!("layout {reference}: {error}")))?;
         let name = std::path::Path::new(reference)
             .file_stem()
-            .and_then(|stem| stem.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .unwrap_or(reference);
         Ok(Box::new(Toml::with_layout(name, layout)))
     }
@@ -202,7 +203,8 @@ mod tests {
     use xcore::StreamId;
 
     fn service_layout() -> Layout {
-        Layout::parse("service.name = \"string\"\nservice.port = \"integer\"").expect("a layout")
+        Layout::parse("service.name = \"string\"\nservice.port = \"integer\"")
+            .expect("the layout should load")
     }
 
     #[test]
@@ -212,11 +214,11 @@ mod tests {
         assert_eq!(bare.descriptor().id.0, "toml");
         let held = bare
             .validate(&stream("[any]\nshape = true", None))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(held.valid, "{:?}", held.issues);
         let broken = bare
             .validate(&stream("[service]\nname = \"a\"\nport = \n", None))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(!broken.valid);
         assert_eq!(broken.issues[0].code, "malformed");
         assert!(
@@ -244,11 +246,11 @@ mod tests {
                 "[service]\nname = \"edge\"\nport = 80\nextra = 1",
                 None,
             ))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(held.valid, "{:?}", held.issues);
         let departed = bound
             .validate(&stream("[service]\nname = 1", None))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(!departed.valid);
         let codes: Vec<(&str, Option<&str>)> = departed
             .issues
@@ -267,7 +269,10 @@ mod tests {
     #[test]
     fn identifies_by_media_type_or_by_the_first_line() {
         let bare = Toml::new();
-        let is = |text: &str, media: Option<&str>| bare.identify(&stream(text, media)).expect("ok");
+        let is = |text: &str, media: Option<&str>| {
+            bare.identify(&stream(text, media))
+                .expect("the Stream should be looked at")
+        };
         assert!(is("x", Some("application/toml")));
         assert!(is("x", Some("application/toml; charset=utf-8")));
         assert!(!is("[a]", Some("text/csv")));
@@ -283,26 +288,46 @@ mod tests {
     fn the_factory_loads_bare_and_bound_and_refuses_a_bad_layout() {
         let factory = TomlFactory;
         assert_eq!(factory.technology(), "toml");
-        assert_eq!(factory.load("").expect("bare").descriptor().id.0, "toml");
         assert_eq!(
-            factory.load("toml").expect("bare").descriptor().id.0,
+            factory
+                .load("")
+                .expect("an empty reference should load the bare contract")
+                .descriptor()
+                .id
+                .0,
+            "toml"
+        );
+        assert_eq!(
+            factory
+                .load("toml")
+                .expect("the technology's name should load the bare contract")
+                .descriptor()
+                .id
+                .0,
             "toml"
         );
         let dir = file::temporary::Folder::new("contract-toml");
         let file = dir.join("service.layout.toml");
-        std::fs::write(&file, "service.name = \"string\"").expect("write layout");
-        let bound = factory.load(file.to_str().expect("path")).expect("bound");
+        std::fs::write(&file, "service.name = \"string\"")
+            .expect("the layout file should be written");
+        let bound = factory
+            .load(file.to_str().expect("the temporary path should be UTF-8"))
+            .expect("the reference should open the bound contract");
         assert_eq!(bound.descriptor().id.0, "toml:service.layout");
         let bad = dir.join("bad.layout.toml");
-        std::fs::write(&bad, "service.name = \"text\"").expect("write layout");
+        std::fs::write(&bad, "service.name = \"text\"").expect("the layout file should be written");
         let refused = factory
-            .load(bad.to_str().expect("path"))
+            .load(bad.to_str().expect("the temporary path should be UTF-8"))
             .err()
-            .expect("refused");
+            .expect("a layout naming an unknown type should be refused");
         assert!(refused.message.contains("service.name asks for \"text\""));
         assert!(
             factory
-                .load(dir.join("missing.toml").to_str().expect("path"))
+                .load(
+                    dir.join("missing.toml")
+                        .to_str()
+                        .expect("the temporary path should be UTF-8")
+                )
                 .is_err()
         );
     }
@@ -318,15 +343,17 @@ mod tests {
         let bare = Toml::new();
         let held = bare
             .validate(&stream(&text, Some("application/toml")))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(held.valid, "{:?}", held.issues);
         let layout = Layout::parse(
             "service.name = \"string\"\nservice.cluster_name = \"string\"\n\
              modules = \"array\"\nreceive_locations = \"array\"",
         )
-        .expect("a layout");
+        .expect("the layout should load");
         let bound = Toml::with_layout("example", layout);
-        let held = bound.validate(&stream(&text, None)).expect("validates");
+        let held = bound
+            .validate(&stream(&text, None))
+            .expect("the Stream should be judged");
         assert!(held.valid, "{:?}", held.issues);
     }
 
@@ -342,7 +369,7 @@ mod tests {
                 &[given("reference", "/no/such/service.toml")],
             )
             .err()
-            .expect("an unread file is refused");
+            .expect("an unread file should be refused");
         assert!(
             unread.message.contains("/no/such/service.toml"),
             "{}",
@@ -351,7 +378,7 @@ mod tests {
         let refused = TomlFactory
             .open(Applies::Send, &[given("unheard_of", "x")])
             .err()
-            .expect("an unknown setting is refused");
+            .expect("an unknown setting should be refused");
         assert!(
             refused.message.contains("unheard_of"),
             "{}",

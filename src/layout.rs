@@ -64,7 +64,7 @@ impl Layout {
             ContractError::new(format!("the layout is not TOML: {}", error.message()))
         })?;
         let mut required = Vec::new();
-        collect(&table, "", &mut required)?;
+        collect(&table, &mut String::new(), &mut required)?;
         Ok(Self { required })
     }
 
@@ -91,40 +91,44 @@ impl Layout {
     }
 }
 
-fn collect(table: &Table, prefix: &str, into: &mut Vec<Required>) -> Result<(), ContractError> {
+/// Every leaf of `table` into `into`, each by its dotted path; `path` is the
+/// table's own, one buffer grown and cut back as the walk goes.
+fn collect(
+    table: &Table,
+    path: &mut String,
+    into: &mut Vec<Required>,
+) -> Result<(), ContractError> {
+    let base = path.len();
     for (key, value) in table {
-        let path = if prefix.is_empty() {
-            key.clone()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        match value {
-            Value::Table(nested) => collect(nested, &path, into)?,
-            Value::String(name) => match Kind::named(name) {
-                Some(kind) => into.push(Required { path, kind }),
-                None => return Err(Kind::unknown(&path, name)),
-            },
-            other => return Err(Kind::not_a_name(&path, name_of(other))),
+        if base > 0 {
+            path.push('.');
         }
+        path.push_str(key);
+        match value {
+            Value::Table(nested) => collect(nested, path, into)?,
+            Value::String(name) => match Kind::named(name) {
+                Some(kind) => into.push(Required {
+                    path: path.clone(),
+                    kind,
+                }),
+                None => return Err(Kind::unknown(path, name)),
+            },
+            other => return Err(Kind::not_a_name(path, name_of(other))),
+        }
+        path.truncate(base);
     }
     Ok(())
 }
 
+/// The value at the dotted `path`, through tables only.
 fn lookup<'a>(document: &'a Table, path: &str) -> Option<&'a Value> {
-    let mut current: Option<&Value> = None;
-    let mut table = document;
-    for segment in path.split('.') {
-        let value = table.get(segment)?;
-        current = Some(value);
-        table = match value {
-            Value::Table(nested) => nested,
-            _ => &EMPTY,
-        };
+    let mut segments = path.split('.');
+    let mut value = document.get(segments.next()?)?;
+    for segment in segments {
+        value = value.as_table()?.get(segment)?;
     }
-    current
+    Some(value)
 }
-
-static EMPTY: std::sync::LazyLock<Table> = std::sync::LazyLock::new(Table::new);
 
 #[cfg(test)]
 mod tests {
@@ -142,28 +146,28 @@ mod tests {
             "service.name = \"string\"
 modules = \"array\"",
         )
-        .expect("a layout");
+        .expect("the layout should load");
         let sectioned = Layout::parse(
             "modules = \"array\"
 [service]
 name = \"string\"",
         )
-        .expect("a layout");
+        .expect("the layout should load");
         assert_eq!(paths(&dotted), vec!["modules", "service.name"]);
         assert_eq!(paths(&dotted), paths(&sectioned));
         let name = dotted
             .required()
             .iter()
             .find(|required| required.path == "service.name")
-            .expect("service.name");
+            .expect("the layout should require service.name");
         assert_eq!(name.kind, Kind::String);
     }
 
     #[test]
     fn an_unknown_type_or_a_leaf_that_is_not_a_name_is_refused_at_bind_time() {
-        let unknown = Layout::parse("port = \"number\"").expect_err("refused");
+        let unknown = Layout::parse("port = \"number\"").expect_err("the text should be refused");
         assert!(unknown.message.contains("port asks for \"number\""));
-        let not_a_name = Layout::parse("port = 80").expect_err("refused");
+        let not_a_name = Layout::parse("port = 80").expect_err("the text should be refused");
         assert!(not_a_name.message.contains("port is integer"));
         assert!(Layout::parse("= broken").is_err());
     }
@@ -173,8 +177,10 @@ name = \"string\"",
         let layout = Layout::parse(
             "service.name = \"string\"\nservice.port = \"integer\"\nstarted = \"datetime\"",
         )
-        .expect("a layout");
-        let document: Table = "[service]\nname = 1\nport = 80".parse().expect("toml");
+        .expect("the layout should load");
+        let document: Table = "[service]\nname = 1\nport = 80"
+            .parse()
+            .expect("the document should parse");
         let issues = layout.check(&document);
         assert_eq!(issues.len(), 2, "{issues:?}");
         assert_eq!(issues[0].code, "type");
@@ -184,7 +190,7 @@ name = \"string\"",
         assert_eq!(issues[1].path.as_deref(), Some("started"));
         let held: Table = "started = 2026-09-10T08:00:00Z\n[service]\nname = \"a\"\nport = 1"
             .parse()
-            .expect("toml");
+            .expect("the document should parse");
         assert_eq!(layout.check(&held), [] as [ValidationIssue; 0]);
     }
 
@@ -193,7 +199,7 @@ name = \"string\"",
         let document: Table = "s = \"a\"\ni = 1\nf = 1.5\nb = true\nt = {}\na = []\n\
                                d = 2026-09-10T08:00:00Z"
             .parse()
-            .expect("toml");
+            .expect("the document should parse");
         for (key, name) in [
             ("s", "string"),
             ("i", "integer"),
@@ -205,7 +211,13 @@ name = \"string\"",
         ] {
             let value = &document[key];
             assert_eq!(name_of(value), name);
-            assert!(holds(Kind::named(name).expect("kind"), value), "{name}");
+            assert!(
+                holds(
+                    Kind::named(name).expect("every value name should be a layout kind"),
+                    value
+                ),
+                "{name}"
+            );
         }
         assert!(!holds(Kind::String, &document["i"]));
     }
