@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// A Party's Stream is read here, so no count or index taken from it wraps or
+// panics; the tests' own made-up input is left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The TOML content contract — a technology of `xmip-core-contract`.
 //!
@@ -148,11 +154,14 @@ fn looks_like_toml(text: &str) -> bool {
 
 #[cfg(feature = "default")]
 fn malformed(text: &str, error: &toml::de::Error) -> ValidationResult {
-    let path = error.span().map(|span| {
-        let before = &text[..span.start.min(text.len())];
-        let line = before.matches('\n').count() + 1;
+    // A span that is not the text's places nothing, rather than panicking.
+    let before = error
+        .span()
+        .and_then(|span| text.get(..span.start.min(text.len())));
+    let path = before.map(|before| {
+        let line = before.matches('\n').count().saturating_add(1);
         let last = before.rsplit_once('\n').map_or(before, |(_, last)| last);
-        let column = last.chars().count() + 1;
+        let column = last.chars().count().saturating_add(1);
         format!("line {line} column {column}")
     });
     ValidationResult::of(vec![ValidationIssue::new(
